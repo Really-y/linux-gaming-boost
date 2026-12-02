@@ -42,10 +42,71 @@ Geri qaytarmaq: Game Boost-u yenidən aç və eyni oyunu seç, və ya `game-boos
 
 ## Sistem tövsiyələri
 
-- **Resizable BAR** — BIOS: Above 4G Decoding = Enabled, Re-Size BAR = Enabled, CSM = Disabled. Yoxla: `cat /sys/class/drm/card*/device/mem_info_vis_vram_total` ≈ VRAM ölçüsü olmalıdır.
-- **FreeSync** — `kscreen-doctor output.DP-1.vrrpolicy.automatic`
-- **Proton** — NTSYNC üçün GE-Proton və ya Proton 11 (Proton 10-da `PROTON_USE_NTSYNC` təsirsizdir).
-- Oyun zamanı VRAM yeyən proqramları bağla (Electron/WebKit tətbiqləri, brauzer); Steam → Settings → Interface → "GPU accelerated rendering in web views" söndür.
+### 1. Sistemi yenilə və yenidən başlat
+
+```bash
+sudo pacman -Syu
+```
+
+Yeni kernel, Mesa (RADV driveri) və Plasma yalnız **yenidən başladandan sonra** işə düşür.
+`plasma-foreground-booster` Qt versiyası uyğun olmadıqda başlamır (`Qt_6.x not found`) — tam yeniləmə bunu həll edir.
+
+### 2. Resizable BAR (ReBAR) — ən böyük pulsuz qazanc
+
+ReBAR söndürülü olanda CPU ekran kartının yaddaşına yalnız 256 MB-lıq "pəncərədən" baxır; açılanda bütün VRAM-a birbaşa çıxış alır. DX12 oyunlarında (vkd3d-proton) adətən FPS artımı verir.
+
+**Yoxla:**
+```bash
+cat /sys/class/drm/card*/device/mem_info_vis_vram_total   # 268435456 (256 MB) = söndürülüb, ≈8 GB = açıqdır
+```
+
+**BIOS-da aç** (nümunə: ASUS B450/B550, AMI BIOS):
+1. Yenidən başladanda **Del** / **F2** → BIOS. **F7** = Advanced Mode.
+2. **Advanced → PCI Subsystem Settings**
+   - **Above 4G Decoding → Enabled**
+   - **Re-Size BAR Support → Auto / Enabled**
+3. **Boot → CSM (Compatibility Support Module) → Disabled**
+4. **F10** — yadda saxla və çıx.
+
+> ⚠️ CSM-i yalnız sistem **UEFI** rejimində quraşdırılıbsa söndür (`[ -d /sys/firmware/efi ] && echo UEFI`). Açılmasa, BIOS-a qayıdıb CSM-i yenidən Enabled et.
+> Re-Size BAR seçimi yoxdursa, anakartın BIOS-unu yenilə (ASUS B450 üçün Ryzen 5000 dəstəyi ilə gəlib).
+
+### 3. FreeSync / VRR
+
+```bash
+kscreen-doctor -o | grep -i vrr                       # vəziyyət
+kscreen-doctor output.DP-1.vrrpolicy.automatic        # yalnız tam ekran oyunlarda
+```
+
+FreeSync açıqdırsa oyunda **V-Sync-i söndür** — V-Sync FPS-i 180/90/60 pillələrinə kilidləyir və Alt+Tab-dan sonra aşağı pillədə qala bilir.
+
+### 4. Proton
+
+- **GE-Proton** və ya **Proton 11** seç (Steam → Properties → Compatibility). NTSYNC orada defolt aktivdir və vkd3d-proton daha yenidir.
+- Proton 10-da `PROTON_USE_NTSYNC` / `PROTON_ENABLE_WAYLAND` **təsirsizdir**.
+
+### 5. VRAM (8 GB kartlar)
+
+- `dmemcg-booster` + `plasma-foreground-booster` — aktiv pəncərədəki oyuna VRAM prioriteti verir (CachyOS kerneli `dmem` cgroup-u dəstəkləyir).
+- Oyun zamanı VRAM yeyən proqramları bağla: Electron/WebKit tətbiqləri, brauzer, Discord (və ya onlarda hardware acceleration-ı söndür).
+- Steam → Settings → Interface → **"GPU accelerated rendering in web views"** — söndür (~300 MB).
+- Yoxla: `cat /sys/class/drm/card*/device/mem_info_vram_used`
+- Animasiyalı divar kağızları plasmashell-in VRAM istifadəsini zamanla şişirdə bilər — `game-vram-mode` oyun zamanı plasmashell-i dayandırır.
+
+### 6. Oyun daxili ayarlar
+
+| Ayar | Dəyər | Niyə |
+|---|---|---|
+| Upscaler | **DLSS — Quality** | OptiScaler DLSS girişini FSR 4-ə çevirir |
+| Reflex | **On + Boost** | fakenvapi → XeLL (gecikmə azaltma) |
+| V-Sync | **Off** | FreeSync onu əvəz edir |
+| Pəncərə | **Borderless** | Exclusive fullscreen + FG Alt+Tab-da donmaya səbəb olur |
+| Motion Blur | **Off** | FG/upscaler artefaktlarını gücləndirir |
+| Dynamic Resolution | **Off** | Kəskinlik daim dəyişir, FSR 4 ilə toqquşur |
+
+### Performansı ölç
+
+MangoHud-da **Sol Shift + F2** — 60 saniyəlik log `~/Documents/mangohud_logs/`-a yazılır. FSR 4 və FSR 3.1-i (Home menyusu) eyni yerdə ölçüb müqayisə et.
 
 ## Məlum məhdudiyyətlər
 
