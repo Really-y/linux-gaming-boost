@@ -8,8 +8,8 @@ Bir kliklə istənilən Windows oyununa **FSR 4**, **FSR Frame Generation**, **R
 | Fayl | Nə edir |
 |---|---|
 | `bin/game-boost` | Oyuna OptiScaler + hazır ayarlar qurur, FSR 4 DLL-ini (`amdxcffx64.dll`) və DLSS girişi üçün `nvngx.dll`-i Proton prefix-inə qoyur, Launch Options-u clipboard-a kopyalayır. Anti-cheat-li oyunlarda dayanır. `--remove` ilə geri qaytarır. |
-| `bin/game-vram-mode` | gamemode tərəfindən çağırılır: oyun fokusda olanda `plasmashell`-i dayandırır (VRAM boşalır), Alt+Tab-da geri qaytarır (KWin fokus izləyicisi). |
-| `config/gamemode.ini` | `game-vram-mode`-u oyun başlayanda/bitəndə işə salır. |
+| `bin/game-vram-mode` | **İstəyə bağlı, defolt olaraq söndürülü.** Oyun fokusda olanda `plasmashell`-i dayandırır, Alt+Tab-da geri qaytarır (KWin fokus izləyicisi). Testdə oyun zamanı plasmashell-i dalbadal yenidən başladıb FPS düşüşü yaratdı, qazancı isə kiçikdir (~200 MB), ona görə deaktivdir. |
+| `config/gamemode.ini` | `game-vram-mode` çağırışları şərh kimi işarələnib (`;start=`, `;end=`). Aktivləşdirmək üçün `;` işarələrini sil. |
 | `config/MangoHud/MangoHud.conf` | FPS, frametime, GPU/CPU/VRAM overlay. Sağ Shift+F12 göstər/gizlət, Sol Shift+F2 log. |
 | `templates/OptiScaler.ini` | FSR 3.1 → FSR 4 (INT8, RDNA3 üçün), DX11-də `fsr31_12`, FSR FG + HUDFix, `SkipResizeBuffers`, 174 FPS limit (Reflex əsaslı), Home = menyu. |
 | `templates/fakenvapi.ini` | Reflex həmişə açıq (`force_reflex=2`) — AMD-də XeLL/LatencyFlex-ə yönləndirilir. |
@@ -91,7 +91,7 @@ FreeSync açıqdırsa oyunda **V-Sync-i söndür** — V-Sync FPS-i 180/90/60 pi
 - Oyun zamanı VRAM yeyən proqramları bağla: Electron/WebKit tətbiqləri, brauzer, Discord (və ya onlarda hardware acceleration-ı söndür).
 - Steam → Settings → Interface → **"GPU accelerated rendering in web views"** — söndür (~300 MB).
 - Yoxla: `cat /sys/class/drm/card*/device/mem_info_vram_used`
-- Animasiyalı divar kağızları plasmashell-in VRAM istifadəsini zamanla şişirdə bilər — `game-vram-mode` oyun zamanı plasmashell-i dayandırır.
+- Animasiyalı divar kağızları plasmashell-in VRAM istifadəsini zamanla şişirdə bilər. Bu halda oyundan əvvəl plasmashell-i bir dəfə yenidən başlat: `systemctl --user restart plasma-plasmashell`. Oyun zamanı onu dayandırıb-başlatmaq (`game-vram-mode`) FPS düşüşü yaradır.
 
 ### 6. Oyun daxili ayarlar
 
