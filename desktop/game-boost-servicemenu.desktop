@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Service
+MimeType=application/x-ms-dos-executable;application/x-msdownload;application/vnd.microsoft.portable-executable;inode/directory;
+Actions=gameBoost;gameBoostRemove;
+X-KDE-Submenu=Game Boost
+
+[Desktop Action gameBoost]
+Name=Bu oyuna tətbiq et
+Icon=applications-games
+Exec=@HOME@/.local/bin/game-boost --gui %f
+
+[Desktop Action gameBoostRemove]
+Name=Geri qaytar
+Icon=edit-undo
+Exec=@HOME@/.local/bin/game-boost --gui --remove %f

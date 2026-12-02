@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# Oyun zamanı VRAM boşaldır. gamemode tərəfindən çağırılır
+# (~/.config/gamemode.ini → [custom] start/end).
+#
+#   start   — hex dayandırılır; plasmashell oyun fokusda olanda dayandırılır,
+#             Alt+Tab ilə oyundan çıxanda geri gəlir (KWin fokus izləyicisi)
+#   stop    — hər şey geri qaytarılır
+#   status  — vəziyyət
+#
+# Vesktop-a toxunulmur.
+
+set -u
+RUN="${XDG_RUNTIME_DIR:-/tmp}/game-vram-mode"
+STATE="$RUN/stopped"          # oyun boyu dayandırılan servislər
+WATCH_PID="$RUN/watcher.pid"
+LOG="${XDG_STATE_HOME:-$HOME/.local/state}/game-vram-mode.log"
+KWIN_JS="$RUN/focus.js"
+KWIN_NAME="game-vram-mode-focus"
+SHELL_SVC="plasma-plasmashell.service"
+SESSION_SERVICES=()   # oyun bitənə qədər dayanacaq servislər (hazırda yoxdur)
+mkdir -p "$RUN" "$(dirname "$LOG")"
+
+log() { echo "[$(date '+%F %T')] $*" >> "$LOG"; }
+
+vram_mb() {
+    local f
+    for f in /sys/class/drm/card*/device/mem_info_vram_used; do
+        [ -r "$f" ] && { echo $(( $(cat "$f") / 1024 / 1024 )); return; }
+    done
+    echo "?"
+}
+
+shell_off() { systemctl --user is-active --quiet "$SHELL_SVC" && systemctl --user stop "$SHELL_SVC" && log "fokus: oyun -> plasmashell dayandı (VRAM $(vram_mb) MB)"; }
+shell_on()  { systemctl --user is-active --quiet "$SHELL_SVC" || { systemctl --user start "$SHELL_SVC" && log "fokus: başqa pəncərə -> plasmashell qayıtdı"; }; }
+
+kwin_load() {
+    # Aktiv pəncərə dəyişəndə journal-a "GVM_FOCUS game|other" yazır.
+    # Oyun = Steam oyun pəncərəsi (steam_app_*) və ya tam ekran pəncərə.
+    cat > "$KWIN_JS" <<'EOF'
+function report(w) {
+    var game = !!w && (String(w.resourceClass).indexOf("steam_app_") === 0 || w.fullScreen);
+    console.info("GVM_FOCUS " + (game ? "game" : "other"));
+}
+workspace.windowActivated.connect(report);
+report(workspace.activeWindow);
+EOF
+    qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$KWIN_NAME" >/dev/null 2>&1
+    local id
+    id=$(qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.loadScript "$KWIN_JS" "$KWIN_NAME") || return 1
+    qdbus6 org.kde.KWin "/Scripting/Script$id" org.kde.kwin.Script.run >/dev/null
+}
+
+kwin_unload() { qdbus6 org.kde.KWin /Scripting org.kde.kwin.Scripting.unloadScript "$KWIN_NAME" >/dev/null 2>&1; }
+
+watcher() {
+    # Fokus hadisələrini izləyir; Alt+Tab zamanı titrəməmək üçün 1 s sabitlik gözləyir
+    local want="" cur="" line
+    exec < <(journalctl --user -f -n0 -o cat 2>/dev/null | grep --line-buffered -o 'GVM_FOCUS [a-z]*')
+    kwin_load || { log "watcher: KWin skripti yüklənmədi"; return; }
+    while true; do
+        if read -r -t 1 line; then
+            want="${line#GVM_FOCUS }"
+            continue          # yeni hadisə gəldi, sabitləşməsini gözlə
+        fi
+        if [ -n "$want" ] && [ "$want" != "$cur" ]; then
+            if [ "$want" = game ]; then shell_off; else shell_on; fi
+            cur="$want"
+        fi
+    done
+}
+
+stop_watcher() {
+    if [ -f "$WATCH_PID" ]; then
+        pkill -TERM -g "$(cat "$WATCH_PID")" 2>/dev/null || kill "$(cat "$WATCH_PID")" 2>/dev/null
+        rm -f "$WATCH_PID"
+    fi
+    kwin_unload
+}
+
+case "${1:-}" in
+    start)
+        if [ -f "$WATCH_PID" ] && kill -0 "$(cat "$WATCH_PID")" 2>/dev/null; then log "start: artıq aktivdir"; exit 0; fi
+        rm -f "$WATCH_PID"   # köhnə (ölü) pid faylı qalıbsa təmizlə
+        before=$(vram_mb)
+        : > "$STATE"
+        for s in "${SESSION_SERVICES[@]}"; do
+            systemctl --user is-active --quiet "$s" && systemctl --user stop "$s" && echo "$s" >> "$STATE"
+        done
+        systemctl --user is-active --quiet "$SHELL_SVC" && echo "$SHELL_SVC" >> "$STATE"
+        # izləyicini ayrı proses qrupunda fonda işə sal (gamemode gözləməsin)
+        setsid bash -c "$(declare -f log vram_mb shell_off shell_on kwin_load kwin_unload watcher); \
+            LOG='$LOG' KWIN_JS='$KWIN_JS' KWIN_NAME='$KWIN_NAME' SHELL_SVC='$SHELL_SVC' watcher" \
+            </dev/null >/dev/null 2>&1 &
+        echo $! > "$WATCH_PID"
+        log "start: dayandırıldı: $(tr '\n' ' ' < "$STATE")(VRAM: ${before} MB -> $(vram_mb) MB)"
+        ;;
+    stop)
+        stop_watcher
+        if [ -f "$STATE" ]; then
+            while read -r s; do [ -n "$s" ] && systemctl --user start "$s"; done < "$STATE"
+            log "stop: geri qaytarıldı: $(tr '\n' ' ' < "$STATE")"
+            rm -f "$STATE"
+        else
+            shell_on   # ehtiyat üçün: panel həmişə geri gəlsin
+            log "stop: state yox idi"
+        fi
+        ;;
+    status)
+        echo "plasmashell: $(systemctl --user is-active "$SHELL_SVC")"
+        for s in "${SESSION_SERVICES[@]}"; do echo "$s: $(systemctl --user is-active "$s")"; done
+        echo "fokus izləyicisi: $([ -f "$WATCH_PID" ] && kill -0 "$(cat "$WATCH_PID")" 2>/dev/null && echo işləyir || echo yoxdur)"
+        echo "VRAM istifadəsi: $(vram_mb) MB"
+        ;;
+    *)
+        echo "İstifadə: $0 start|stop|status" >&2
+        exit 1
+        ;;
+esac

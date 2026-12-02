@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Game Boost
+Comment=FSR 4, Frame Generation, Reflex və VRAM ayarlarını oyuna tətbiq et
+Exec=@HOME@/.local/bin/game-boost --gui
+Icon=applications-games
+Terminal=false
+Categories=Game;Utility;

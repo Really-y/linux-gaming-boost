@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# game-boost — Dead Space üçün qurduğumuz bütün ayarları istənilən oyuna bir kliklə tətbiq edir.
+#
+#   game-boost                         oyun siyahısı (Steam + non-Steam + ~/Games) — seç
+#   game-boost "/yol/oyun.exe"         exe ilə
+#   game-boost "/yol/oyun qovluğu"     qovluq ilə (exe avtomatik tapılır)
+#   game-boost --remove <exe|qovluq>   geri qaytar
+#   game-boost --force  <exe|qovluq>   anti-cheat xəbərdarlığına baxmadan quraşdır
+#
+# Nə edir:
+#   1. OptiScaler + bizim ayarlar (FSR 4 INT8, FSR FG + HUDFix, Reflex→XeLL,
+#      174 FPS limit, Home menyu düyməsi, SkipResizeBuffers)
+#   2. FSR 4 üçün amdxcffx64.dll-i oyunun Proton prefix-inə qoyur
+#   3. Launch Options sətrini göstərir və clipboard-a kopyalayır
+#      (gamemoderun → VRAM skripti, mangohud → overlay)
+# Sistem ayarları (FreeSync, dmemcg, VRAM skripti) artıq bütün oyunlar üçün aktivdir.
+
+set -uo pipefail
+
+OPTI_SRC="$HOME/Games/OptiScaler"
+TEMPLATE="$HOME/.local/share/game-boost"
+STEAM="$HOME/.local/share/Steam"
+MARK=".game-boost"
+AMDXC_URL="https://download.amd.com/dir/bin/amdxcffx64.dll/67D435F7d97000/amdxcffx64.dll"
+AMDXC_SHA="2bc7a8f07723d057924467ee70c6fca9e611e53f65bf542ba0a4f58b65e1399e"
+
+# Terminal yoxdursa (menyudan/Dolphin-dən açılıb) nəticə zenity pəncərəsində göstərilir
+GUI=0; [ "${1:-}" = --gui ] && { GUI=1; shift; }
+OUT=$(mktemp); trap 'rm -f "$OUT"' EXIT
+say()  { echo "$*" >> "$OUT"; [ $GUI = 0 ] && echo "$*"; return 0; }
+ok()   { say "✔ $*"; }
+warn() { say "! $*"; }
+finish() {  # finish <exit code>
+    if [ $GUI = 1 ]; then
+        local title="Game Boost"; [ "$1" = 0 ] || title="Game Boost — xəta"
+        zenity --text-info --title="$title" --width=760 --height=520 --filename="$OUT" 2>/dev/null
+    fi
+    exit "$1"
+}
+die() { say "✘ $*"; finish 1; }
+
+# --- Arqumentlər ---------------------------------------------------------------
+MODE=install FORCE=0 TARGET=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --remove) MODE=remove ;;
+        --force)  FORCE=1 ;;
+        -h|--help) sed -n 2,18p "$0"; exit 0 ;;
+        *) TARGET="$1" ;;
+    esac
+    shift
+done
+
+steam_libs() {
+    echo "$STEAM"
+    grep -oP '"path"\s+"\K[^"]+' "$STEAM/steamapps/libraryfolders.vdf" 2>/dev/null | grep -vxF "$STEAM"
+}
+
+# --- Oyun siyahısı (arqument verilməyibsə) ---------------------------------------
+list_games() {
+    local l m name dir
+    while IFS= read -r l; do
+        for m in "$l"/steamapps/appmanifest_*.acf; do
+            [ -f "$m" ] || continue
+            name=$(grep -oP '"name"\s+"\K[^"]+' "$m")
+            dir="$l/steamapps/common/$(grep -oP '"installdir"\s+"\K[^"]+' "$m")"
+            case "$name" in Proton*|Steam\ Linux\ Runtime*|Steamworks*|*Redistributable*) continue ;; esac
+            [ -d "$dir" ] && printf '%s\t%s\n' "$name" "$dir"
+        done
+    done < <(steam_libs)
+    # Steam-ə əlavə olunmuş non-Steam oyunlar (açılış log-undan)
+    grep -oP 'waitforexitandrun\s+"\K[^"]+\.exe' "$STEAM/logs/gameprocess_log.txt" 2>/dev/null | sort -u |
+        while IFS= read -r exe; do [ -f "$exe" ] && d=$(dirname "$exe") && printf '%s\t%s\n' "$(basename "$d")" "$d"; done
+    # ~/Games qovluqları
+    for dir in "$HOME"/Games/*/; do
+        dir=${dir%/}
+        case "$(basename "$dir")" in OptiScaler|compat|Builds|Torrents|TLauncher) continue ;; esac
+        find "$dir" -maxdepth 4 -iname '*.exe' -print -quit 2>/dev/null | grep -q . && printf '%s\t%s\n' "$(basename "$dir")" "$dir"
+    done
+}
+
+if [ -z "$TARGET" ]; then
+    games=$(list_games | awk -F'\t' '!seen[$2]++' | sort -f)
+    [ -n "$games" ] || die "Heç bir oyun tapılmadı."
+    if [ $GUI = 1 ]; then
+        TARGET=$(echo "$games" | while IFS=$'\t' read -r n p; do
+                     st="—"; [ -f "$p/$MARK" ] || [ -f "$(dirname "$p")/$MARK" ] && st="quraşdırılıb"
+                     printf '%s\n%s\n%s\n' "$n" "$st" "$p"; done |
+                 zenity --list --title="Game Boost — oyun seç" --width=900 --height=560 \
+                        --column="Oyun" --column="Vəziyyət" --column="Yol" --print-column=3 2>/dev/null) || exit 0
+    else
+        TARGET=$(echo "$games" | fzf --delimiter=$'\t' --with-nth=1 --prompt="Oyun seç> " | cut -f2) || exit 0
+    fi
+    [ -n "$TARGET" ] || exit 0
+    # artıq quraşdırılıbsa — geri qaytarmağı təklif et
+    d=$TARGET; [ -f "$d" ] && d=$(dirname "$d")
+    if [ -n "$(find "$d" -maxdepth 4 -name "$MARK" -print -quit 2>/dev/null)" ]; then
+        if [ $GUI = 1 ]; then
+            zenity --question --title="Game Boost" --text="Bu oyunda artıq quraşdırılıb.\nGeri qaytarılsın (silinsin)?" 2>/dev/null && MODE=remove || exit 0
+        else
+            read -rp "Artıq quraşdırılıb. Geri qaytarılsın? [y/N] " a; [[ $a =~ ^[yY] ]] && MODE=remove || exit 0
+        fi
+    fi
+fi
+
+TARGET=$(realpath "$TARGET" 2>/dev/null) || die "Tapılmadı: $TARGET"
+[ -e "$TARGET" ] || die "Tapılmadı: $TARGET"
+
+# --- Oyun qovluğu və exe -----------------------------------------------------------
+if [ -d "$TARGET" ]; then GAME_DIR="$TARGET"; EXE=""; else GAME_DIR=$(dirname "$TARGET"); EXE=$(basename "$TARGET"); fi
+ue=$(find "$GAME_DIR" -maxdepth 4 -path '*/Binaries/Win64/*-Shipping.exe' ! -path '*/Engine/*' 2>/dev/null | head -1)
+if [ -n "$ue" ]; then GAME_DIR=$(dirname "$ue"); EXE=$(basename "$ue"); fi
+if [ -z "$EXE" ]; then
+    # qovluqda ən böyük exe = oyun (launcher/uninstaller/crash reporter xaric)
+    big=$(find "$GAME_DIR" -maxdepth 3 -iname '*.exe' ! -iname 'unins*' ! -iname '*crash*' ! -iname '*setup*' \
+              ! -iname '*redist*' ! -iname 'vc_*' ! -iname 'dxsetup*' ! -iname '*launcher*' -printf '%s\t%p\n' 2>/dev/null |
+          sort -rn | head -1 | cut -f2)
+    [ -n "$big" ] && { GAME_DIR=$(dirname "$big"); EXE=$(basename "$big"); }
+fi
+
+# --- Geri qaytarma ------------------------------------------------------------------
+if [ "$MODE" = remove ]; then
+    tdir=$TARGET; [ -d "$tdir" ] || tdir=$(dirname "$tdir")
+    m="$GAME_DIR/$MARK"; [ -f "$m" ] || m=$(find "$tdir" -maxdepth 4 -name "$MARK" -print -quit 2>/dev/null)   # yalnız oyunun öz qovluğunda axtar, valideyndə yox
+    [ -n "$m" ] || die "Bu oyunda game-boost quraşdırılmayıb: $GAME_DIR"
+    GAME_DIR=$(dirname "$m")
+    # prefix-ə qoyulmuş nvngx.dll (yalnız OptiScaler nüsxəsidirsə) silinir
+    if [ -f "$GAME_DIR/$MARK.prefix" ]; then
+        ngx=$(cat "$GAME_DIR/$MARK.prefix")
+        case "$ngx" in */pfx/drive_c/windows/system32/nvngx.dll)
+            cmp -s "$OPTI_SRC/OptiScaler.dll" "$ngx" && rm -f -- "$ngx" && ok "Prefix-dən nvngx.dll silindi" ;;
+        esac
+    fi
+    while IFS= read -r f; do [ -n "$f" ] && rm -rf -- "${GAME_DIR:?}/$f"; done < "$m"
+    rm -f "$m" "$GAME_DIR/OptiScaler.log" "$GAME_DIR/fakenvapi.log"
+    ok "Geri qaytarıldı: $GAME_DIR"
+    warn "Steam Launch Options-dan WINEDLLOVERRIDES=... hissəsini sil."
+    finish 0
+fi
+
+say "Oyun:   ${EXE:-?}"
+say "Qovluq: $GAME_DIR"
+say ""
+[ -f "$GAME_DIR/$MARK" ] && die "Artıq quraşdırılıb. Əvvəl geri qaytar: game-boost --remove \"$GAME_DIR\""
+
+# --- Anti-cheat ------------------------------------------------------------------------
+root=$GAME_DIR; [ -n "$ue" ] && root=$(realpath "$GAME_DIR/../../..")
+ac=$(find "$root" -maxdepth 3 \( -iname 'EasyAntiCheat*' -o -iname 'BattlEye' -o -iname 'BEService*' \
+        -o -iname 'vgk*' -o -iname 'EAAntiCheat*' -o -iname 'mhypbase*' -o -iname 'xigncode*' \) 2>/dev/null | head -1)
+if [ -n "$ac" ] && [ "$FORCE" = 0 ]; then
+    say "✘ Anti-cheat tapıldı: ${ac#$root/}"
+    say "  OptiScaler onlayn oyunlarda BAN səbəbi ola bilər. Quraşdırılmadı."
+    say "  Yalnız oflayn oynayırsansa terminalda: game-boost --force \"$GAME_DIR\""
+    finish 2
+fi
+
+# --- Uyğunluq yoxlaması ------------------------------------------------------------------
+if [ -n "$EXE" ] && [ -f "$GAME_DIR/$EXE" ]; then
+    api=$(strings -n 6 "$GAME_DIR/$EXE" 2>/dev/null | grep -ioE '^(d3d12|d3d11|vulkan-1)\.dll$' | sort -u | tr '\n' ' ')
+    say "API: ${api:-təyin olunmadı}"
+    case "$api" in *d3d12*|*d3d11*|*vulkan*) ;; *) warn "DX11/DX12/Vulkan görünmür — OptiScaler işləməyə bilər." ;; esac
+    if ! ls "$GAME_DIR" | grep -qiE 'nvngx|fidelityfx|ffx|xess|^sl\.' \
+       && ! grep -qaiE 'nvngx|ffx_fsr|fidelityfx|libxess|sl\.dlss' "$GAME_DIR/$EXE" 2>/dev/null; then
+        warn "Oyunda DLSS/FSR/XeSS izi tapılmadı — upscaling işləməyə bilər (VRAM/FreeSync/MangoHud yenə işləyir)."
+    fi
+fi
+
+# --- OptiScaler ---------------------------------------------------------------------------
+[ -f "$OPTI_SRC/OptiScaler.dll" ] || die "OptiScaler tapılmadı: $OPTI_SRC"
+proxy=""
+for n in dxgi.dll winmm.dll version.dll dbghelp.dll winhttp.dll; do [ -e "$GAME_DIR/$n" ] || { proxy=$n; break; }; done
+[ -n "$proxy" ] || die "Bütün proxy DLL adları məşğuldur (dxgi/winmm/version/...)."
+[ "$proxy" = dxgi.dll ] || warn "dxgi.dll artıq var (ReShade?), $proxy adı ilə qurulur."
+
+: > "$GAME_DIR/$MARK"
+copy() {
+    if [ -e "$GAME_DIR/$2" ]; then warn "Mövcuddur, toxunulmadı: $2"; return; fi
+    cp -r "$1" "$GAME_DIR/$2" && echo "$2" >> "$GAME_DIR/$MARK"
+}
+copy "$OPTI_SRC/OptiScaler.dll" "$proxy"
+for f in "$OPTI_SRC"/*.dll; do b=$(basename "$f"); [ "$b" = OptiScaler.dll ] || copy "$f" "$b"; done
+copy "$OPTI_SRC/D3D12_Optiscaler" "D3D12_Optiscaler"
+copy "$TEMPLATE/OptiScaler.ini" "OptiScaler.ini"
+copy "$TEMPLATE/fakenvapi.ini" "fakenvapi.ini"
+ok "OptiScaler quraşdırıldı ($proxy, $(wc -l < "$GAME_DIR/$MARK") fayl)"
+
+# --- Proton prefix + FSR 4 DLL -------------------------------------------------------------
+appid=""
+case "$GAME_DIR" in */steamapps/common/*)
+    inst=${GAME_DIR#*/steamapps/common/}; inst=${inst%%/*}
+    while IFS= read -r l; do
+        m=$(grep -l "\"installdir\"[[:space:]]*\"$inst\"" "$l"/steamapps/appmanifest_*.acf 2>/dev/null | head -1)
+        [ -n "$m" ] && { appid=$(grep -oP '"appid"\s+"\K[0-9]+' "$m"); break; }
+    done < <(steam_libs) ;;
+esac
+[ -z "$appid" ] && [ -n "$EXE" ] && \
+    appid=$(grep -F "$GAME_DIR/$EXE" "$STEAM/logs/gameprocess_log.txt" 2>/dev/null | grep -oP 'AppId=\K[0-9]+' | tail -1)
+pfx=""
+if [ -n "$appid" ]; then
+    while IFS= read -r l; do [ -d "$l/steamapps/compatdata/$appid/pfx" ] && { pfx="$l/steamapps/compatdata/$appid/pfx"; break; }; done < <(steam_libs)
+fi
+if [ -z "$pfx" ]; then
+    warn "Proton prefix tapılmadı — oyunu Steam-dən bir dəfə aç-bağla, sonra Game Boost-u yenidən işlət (FSR 4 üçün)."
+else
+    dst="$pfx/drive_c/windows/system32/amdxcffx64.dll"
+    if [ -f "$dst" ]; then
+        ok "FSR 4 DLL prefix-də artıq var"
+    else
+        src=$(ls "$STEAM"/steamapps/compatdata/*/pfx/drive_c/windows/system32/amdxcffx64.dll 2>/dev/null | head -1)
+        if [ -z "$src" ]; then
+            src="$TEMPLATE/amdxcffx64.dll"
+            [ -f "$src" ] || curl -fsSL -o "$src" "$AMDXC_URL" || die "amdxcffx64.dll endirilmədi"
+            echo "$AMDXC_SHA  $src" | sha256sum -c --quiet || { rm -f "$src"; die "amdxcffx64.dll checksum uyğun deyil"; }
+        fi
+        cp "$src" "$dst" && ok "FSR 4 DLL prefix-ə qoyuldu (AppID $appid)"
+    fi
+    # DLSS girişi: bəzi oyunlar (Unity və s.) nvngx.dll-i registry-dəki NGXCore yolunda
+    # (C:\Windows\System32) axtarır; AMD-də orada yoxdur və DLSS səssizcə sönür.
+    # OptiScaler-i nvngx.dll kimi qoyuruq ki, DLSS çağırışı ona gəlsin.
+    ngx="$pfx/drive_c/windows/system32/nvngx.dll"
+    if [ -e "$ngx" ]; then
+        cmp -s "$OPTI_SRC/OptiScaler.dll" "$ngx" && ok "nvngx.dll (DLSS girişi) prefix-də artıq var" \
+            || warn "Prefix-də başqa nvngx.dll var, toxunulmadı"
+    else
+        cp "$OPTI_SRC/OptiScaler.dll" "$ngx" && ok "nvngx.dll (DLSS girişi) prefix-ə qoyuldu"
+        echo "$ngx" > "$GAME_DIR/$MARK.prefix"; echo "$MARK.prefix" >> "$GAME_DIR/$MARK"
+    fi
+fi
+
+# --- Launch Options --------------------------------------------------------------------------
+LAUNCH="WINEDLLOVERRIDES=\"${proxy%.dll}=n,b\" gamemoderun mangohud %command%"
+printf '%s' "$LAUNCH" | wl-copy 2>/dev/null && copied=" (clipboard-a kopyalandı — Ctrl+V)" || copied=""
+say ""
+say "Steam → oyun → Properties → Launch Options$copied:"
+say "    $LAUNCH"
+say ""
+say "Oyunun öz menyusunda:"
+say "  • Upscaler: DLSS (yoxdursa FSR 3 / XeSS) — Quality"
+say "  • Reflex: On + Boost    • V-Sync: Off    • Pəncərə: Borderless"
+say "  • Dynamic Resolution: Off"
+say ""
+say "Oyunda: Home = OptiScaler menyusu (FSR 4 seçili olsun) · End = FG aç/bağla · Sağ Shift+F12 = MangoHud"
+say "Avtomatik: FreeSync, VRAM qoruması (plasmashell oyun zamanı dayanır), dmemcg"
+say "Geri qaytarmaq: Game Boost-u yenidən aç və eyni oyunu seç."
+finish 0
